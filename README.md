@@ -158,6 +158,17 @@ Run it next to your cluster:
 go run ./cmd/chronoq-kafka -brokers kafka-1:9092,kafka-2:9092 -data /var/lib/chronoq-kafka
 ```
 
+**See it in a browser.** This command runs an in-memory Kafka and the
+bridge in one process, with a web page showing all three steps: the plain
+Kafka producer (with the exact headers it sends), what chronoq is holding,
+and what the plain Kafka consumer receives and how late. Payments fail on
+their first attempt to show retry with backoff, and a button schedules
+10,000 messages for the same instant.
+
+```bash
+go run ./demo/kafka      # open http://localhost:8082
+```
+
 No Kafka handy? `-dev` also starts an in-memory Kafka on `localhost:9092`:
 
 ```bash
