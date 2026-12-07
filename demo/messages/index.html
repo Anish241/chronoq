@@ -1,0 +1,227 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Schedule send · chronoq demo</title>
+<style>
+  :root { --bg:#f6f6f3; --card:#fff; --ink:#1c1c1a; --muted:#6c6c66; --line:#e3e3dd;
+          --accent:#2b59c3; --accent-ink:#fff; --bubble:#eef2fb; --ok:#1f7a3f; --err:#b3261e; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#151514; --card:#1e1e1c; --ink:#ececea; --muted:#9b9b95; --line:#32322e;
+            --accent:#7ea1f0; --accent-ink:#0f1830; --bubble:#25304a; --ok:#5cc27f; --err:#ef7b72; }
+  }
+  * { box-sizing:border-box; }
+  body { margin:0; font:15px/1.5 system-ui, -apple-system, sans-serif; background:var(--bg); color:var(--ink); }
+  main { max-width:1100px; margin:0 auto; padding:28px 20px 60px; }
+  h1 { font-size:22px; margin:0 0 4px; }
+  .sub { color:var(--muted); margin:0 0 20px; max-width:70ch; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:16px 18px; }
+  h2 { font-size:12px; text-transform:uppercase; letter-spacing:.07em; color:var(--muted); margin:0 0 12px; font-weight:600; }
+  .top { display:grid; grid-template-columns: 1.2fr 1fr; gap:18px; margin-bottom:18px; }
+  @media (max-width:820px) { .top { grid-template-columns:1fr; } }
+  label { display:block; font-size:13px; color:var(--muted); margin:10px 0 4px; }
+  select, input, textarea { width:100%; padding:8px 10px; border:1px solid var(--line); border-radius:8px; background:var(--card); color:var(--ink); font:inherit; }
+  textarea { min-height:70px; resize:vertical; }
+  .row { display:flex; gap:10px; }
+  .row > * { flex:1; }
+  .chips { display:flex; flex-wrap:wrap; gap:6px; }
+  .chip { padding:5px 11px; border:1px solid var(--line); border-radius:999px; background:transparent; color:var(--ink); font:inherit; font-size:13px; cursor:pointer; }
+  .chip[aria-pressed="true"] { background:var(--accent); color:var(--accent-ink); border-color:var(--accent); }
+  .when-note { font-size:13px; color:var(--muted); margin-top:6px; min-height:1.5em; }
+  button.primary { margin-top:14px; width:100%; padding:10px; border:0; border-radius:8px; background:var(--accent); color:var(--accent-ink); font:inherit; font-weight:600; cursor:pointer; }
+  .stat { display:flex; align-items:baseline; gap:8px; margin-bottom:12px; }
+  .stat b { font-size:28px; font-variant-numeric:tabular-nums; }
+  .stat span { color:var(--muted); font-size:14px; }
+  ul { list-style:none; margin:0; padding:0; }
+  .up li { display:flex; align-items:center; gap:10px; padding:9px 0; border-bottom:1px solid var(--line); }
+  .up .what { flex:1; min-width:0; }
+  .up .what div { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .up small, .meta { color:var(--muted); font-size:12.5px; }
+  .count { font-variant-numeric:tabular-nums; font-weight:600; min-width:64px; text-align:right; }
+  .cancel { padding:3px 9px; border:1px solid var(--line); background:transparent; color:var(--ink); border-radius:6px; font:inherit; font-size:12.5px; cursor:pointer; }
+  .inboxes { display:grid; grid-template-columns:repeat(3, 1fr); gap:18px; }
+  @media (max-width:820px) { .inboxes { grid-template-columns:1fr; } }
+  .inbox ul { max-height:380px; overflow:auto; display:flex; flex-direction:column; gap:8px; }
+  .bubble { background:var(--bubble); border-radius:12px 12px 12px 4px; padding:8px 11px; }
+  .bubble.new { animation: pop .6s ease-out; }
+  @keyframes pop { from { transform: scale(.96); outline: 2px solid var(--accent); } to { transform: none; outline: 2px solid transparent; } }
+  .bubble p { margin:0 0 3px; white-space:pre-wrap; overflow-wrap:anywhere; }
+  .late { color:var(--ok); }
+  .empty { color:var(--muted); font-size:14px; padding:6px 0; }
+  .err { color:var(--err); }
+</style>
+</head>
+<body>
+<main>
+  <h1>Schedule send</h1>
+  <p class="sub">Write a message and pick when it should go out. chronoq holds it until then, and the sender
+    delivers it to the inbox at that moment. Repeating messages schedule their next send each time they go out.</p>
+  <p id="banner" class="err" hidden></p>
+
+  <div class="top">
+    <form class="card" id="compose">
+      <h2>New message</h2>
+      <div class="row">
+        <div><label for="to">To</label><select id="to" name="to"></select></div>
+        <div><label for="repeat">Repeat</label>
+          <select id="repeat" name="repeat">
+            <option value="0">Don't repeat</option>
+            <option value="10000">Every 10 seconds</option>
+            <option value="30000">Every 30 seconds</option>
+            <option value="60000">Every minute</option>
+            <option value="3600000">Every hour</option>
+          </select></div>
+      </div>
+      <label for="text">Message</label>
+      <textarea id="text" name="text" placeholder="Don't forget the standup at 10!" required></textarea>
+      <label>Send</label>
+      <div class="chips" id="presets">
+        <button type="button" class="chip" data-sec="10" aria-pressed="true">In 10 s</button>
+        <button type="button" class="chip" data-sec="30" aria-pressed="false">In 30 s</button>
+        <button type="button" class="chip" data-sec="60" aria-pressed="false">In 1 min</button>
+        <button type="button" class="chip" data-sec="300" aria-pressed="false">In 5 min</button>
+        <button type="button" class="chip" data-sec="exact" aria-pressed="false">At a time…</button>
+      </div>
+      <input type="datetime-local" id="exact" step="1" hidden style="margin-top:8px">
+      <div class="when-note" id="whenNote"></div>
+      <button class="primary">Schedule send</button>
+    </form>
+
+    <section class="card">
+      <h2>Scheduled</h2>
+      <div class="stat"><b id="waiting">–</b><span>messages held by chronoq</span></div>
+      <ul class="up" id="upcoming"></ul>
+    </section>
+  </div>
+
+  <section class="inboxes" id="inboxes"></section>
+</main>
+<script>
+let state = { recipients: [], upcoming: [], inbox: [], waiting: -1, now: new Date().toISOString() };
+let skew = 0;           // server clock minus browser clock
+let preset = 10;        // seconds, or 'exact'
+const seen = new Set(); // delivered bubbles already rendered (for the arrival animation)
+let firstLoad = true;
+
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const serverNow = () => Date.now() + skew;
+const fmtTime = d => new Date(d).toLocaleTimeString([], { hour:'2-digit', minute:'2-digit', second:'2-digit' });
+const fmtDur = ms => {
+  if (ms <= 0) return 'now';
+  const s = ms / 1000;
+  if (s < 60) return s.toFixed(1) + ' s';
+  if (s < 3600) return Math.floor(s / 60) + 'm ' + String(Math.floor(s % 60)).padStart(2, '0') + 's';
+  return Math.floor(s / 3600) + 'h ' + String(Math.floor(s % 3600 / 60)).padStart(2, '0') + 'm';
+};
+const repeatLabel = ms => !ms ? '' : ' · repeats every ' + fmtDur(ms).replace(/\.0 s$/, ' s');
+
+function sendAt() {
+  if (preset === 'exact') {
+    const v = document.getElementById('exact').value;
+    return v ? new Date(v).getTime() : NaN; // datetime-local is in the browser's time zone
+  }
+  return serverNow() + preset * 1000;
+}
+
+function renderWhen() {
+  const t = sendAt();
+  const note = document.getElementById('whenNote');
+  if (isNaN(t)) { note.textContent = 'Pick a date and time.'; return; }
+  note.textContent = (t - serverNow() < 0 ? 'In the past, so it sends right away' : 'Sends at ' + fmtTime(t)) +
+    ' (' + new Date(t).toLocaleDateString() + ')';
+}
+
+function render() {
+  const sel = document.getElementById('to');
+  if (sel.options.length === 0 && state.recipients.length) {
+    sel.innerHTML = state.recipients.map(r => `<option>${esc(r)}</option>`).join('');
+  }
+  const w = document.getElementById('waiting');
+  w.textContent = state.waiting < 0 ? 'offline' : state.waiting;
+  w.className = state.waiting < 0 ? 'err' : '';
+
+  document.getElementById('upcoming').innerHTML = state.upcoming.length ? state.upcoming.map(s => `
+    <li>
+      <div class="what"><div>${esc(s.text)}</div>
+        <small>to ${esc(s.to)} at ${fmtTime(s.next_at)}${repeatLabel(s.repeat_ms)}${s.sent ? ` · sent ${s.sent}×` : ''}</small></div>
+      <span class="count">${fmtDur(new Date(s.next_at) - serverNow())}</span>
+      <button class="cancel" data-cancel="${esc(s.id)}">Cancel</button>
+    </li>`).join('') : '<li class="empty">Nothing scheduled.</li>';
+
+  document.getElementById('inboxes').innerHTML = state.recipients.map(r => {
+    const msgs = state.inbox.filter(m => m.to === r).slice().reverse();
+    return `<section class="card inbox"><h2>${esc(r)}'s inbox (${msgs.length})</h2><ul>${
+      msgs.length ? msgs.map(m => {
+        const k = m.id + '#' + m.n;
+        const isNew = !firstLoad && !seen.has(k);
+        seen.add(k);
+        return `<li class="bubble${isNew ? ' new' : ''}"><p>${esc(m.text)}</p>
+          <span class="meta">from ${esc(m.from)} · sent ${fmtTime(m.sent_at)}
+          <span class="late">(${m.late_ms.toFixed(1)} ms after scheduled time)</span>${m.n > 1 ? ' · #' + m.n : ''}</span></li>`;
+      }).join('') : '<li class="empty">No messages yet.</li>'
+    }</ul></section>`;
+  }).join('');
+  firstLoad = false;
+}
+
+function banner(text) {
+  const b = document.getElementById('banner');
+  b.hidden = !text; b.textContent = text || '';
+}
+
+async function refresh() {
+  try {
+    const r = await fetch('/api/state');
+    state = await r.json();
+    state.upcoming ||= []; state.inbox ||= [];
+    skew = new Date(state.now) - Date.now();
+    banner(state.waiting < 0 ? 'Can\'t reach chronoqd. Start it with: go run ./cmd/chronoqd' : '');
+  } catch (e) {
+    state.waiting = -1;
+    banner(location.protocol === 'file:'
+      ? 'This page was opened as a file. Run "go run ./demo/messages" and open http://localhost:8081 instead.'
+      : 'Can\'t reach the demo backend. Is "go run ./demo/messages" still running?');
+  }
+  render();
+}
+
+document.getElementById('presets').addEventListener('click', e => {
+  const b = e.target.closest('.chip'); if (!b) return;
+  preset = b.dataset.sec === 'exact' ? 'exact' : Number(b.dataset.sec);
+  document.querySelectorAll('.chip').forEach(c => c.setAttribute('aria-pressed', c === b));
+  const ex = document.getElementById('exact');
+  ex.hidden = preset !== 'exact';
+  if (preset === 'exact' && !ex.value) {
+    const d = new Date(serverNow() + 60000); d.setSeconds(0, 0); d.setMinutes(d.getMinutes() + 1);
+    ex.value = new Date(d - d.getTimezoneOffset() * 60000).toISOString().slice(0, 19);
+  }
+  renderWhen();
+});
+document.getElementById('exact').addEventListener('input', renderWhen);
+
+document.getElementById('compose').addEventListener('submit', async e => {
+  e.preventDefault();
+  const t = sendAt();
+  if (isNaN(t)) { alert('Pick a date and time.'); return; }
+  const f = e.target;
+  const r = await fetch('/api/messages', { method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({ to: f.to.value, text: f.text.value, send_at: new Date(t).toISOString(), repeat_ms: Number(f.repeat.value) }) });
+  if (!r.ok) { alert(await r.text()); return; }
+  f.text.value = '';
+  refresh();
+});
+
+document.addEventListener('click', async e => {
+  const id = e.target.dataset && e.target.dataset.cancel; if (!id) return;
+  const r = await fetch(`/api/messages/${encodeURIComponent(id)}/cancel`, { method:'POST' });
+  if (!r.ok) alert(await r.text());
+  refresh();
+});
+
+refresh();
+setInterval(refresh, 1000);
+setInterval(() => { render(); renderWhen(); }, 200);
+</script>
+</body>
+</html>

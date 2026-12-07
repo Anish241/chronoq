@@ -1,0 +1,113 @@
+syntax = "proto3";
+
+package chronoq.v1;
+
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/Anish241/chronoq/gen/chronoqv1;chronoqv1";
+
+// Chronoq is a partitioned log with scheduled delivery: a produced message is
+// only handed to consumers once its deliver_at time has passed.
+service Chronoq {
+  // CreateTopic is idempotent for the same partition count.
+  rpc CreateTopic(CreateTopicRequest) returns (CreateTopicResponse);
+
+  // Produce appends one message. Leave deliver_at unset (or in the past) to
+  // deliver immediately.
+  rpc Produce(ProduceRequest) returns (ProduceResponse);
+
+  // Subscribe joins a consumer group for the lifetime of the stream.
+  // The first client message must be `join`; after that the client sends
+  // `commit` messages as it finishes work. The server streams batches of
+  // ready messages. Delivery is at-least-once: anything not committed is
+  // redelivered after a reconnect or rebalance.
+  rpc Subscribe(stream SubscribeRequest) returns (stream SubscribeResponse);
+
+  // Stats reports per-partition scheduler and log state.
+  rpc Stats(StatsRequest) returns (StatsResponse);
+}
+
+message Header {
+  string key = 1;
+  bytes value = 2;
+}
+
+message CreateTopicRequest {
+  string topic = 1;
+  int32 partitions = 2;
+}
+
+message CreateTopicResponse {}
+
+message ProduceRequest {
+  string topic = 1;
+  // Messages with the same key land on the same partition. Empty = round-robin.
+  bytes key = 2;
+  bytes value = 3;
+  repeated Header headers = 4;
+  google.protobuf.Timestamp deliver_at = 5;
+}
+
+message ProduceResponse {
+  int32 partition = 1;
+  // True if the message is waiting for deliver_at; offset is then its
+  // position in the partition's delay log rather than the ready log.
+  bool scheduled = 2;
+  uint64 offset = 3;
+}
+
+enum StartPosition {
+  START_POSITION_EARLIEST = 0;
+  START_POSITION_LATEST = 1;
+}
+
+message SubscribeRequest {
+  message Join {
+    string group = 1;
+    string topic = 2;
+    // Where to begin on partitions the group has never committed.
+    StartPosition start = 3;
+    // Max messages per streamed batch. 0 = server default (100).
+    uint32 max_batch = 4;
+  }
+  message Commit {
+    int32 partition = 1;
+    // Next offset to read, i.e. the processed message's offset + 1.
+    uint64 next_offset = 2;
+  }
+  oneof kind {
+    Join join = 1;
+    Commit commit = 2;
+  }
+}
+
+message Message {
+  string topic = 1;
+  int32 partition = 2;
+  uint64 offset = 3;
+  bytes key = 4;
+  bytes value = 5;
+  repeated Header headers = 6;
+  google.protobuf.Timestamp produced_at = 7;
+  google.protobuf.Timestamp deliver_at = 8;
+  google.protobuf.Timestamp ready_at = 9;
+}
+
+message SubscribeResponse {
+  repeated Message messages = 1;
+}
+
+message StatsRequest {
+  string topic = 1;
+}
+
+message PartitionStats {
+  int32 partition = 1;
+  int64 scheduled = 2;
+  google.protobuf.Timestamp next_deliver_at = 3;
+  uint64 ready_end_offset = 4;
+}
+
+message StatsResponse {
+  repeated PartitionStats partitions = 1;
+}

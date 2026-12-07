@@ -1,0 +1,150 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>chronoq orders demo</title>
+<style>
+  :root { --bg:#f7f7f5; --card:#fff; --ink:#1d1d1b; --muted:#6b6b66; --line:#e4e4df;
+          --pending:#b26b00; --paid:#1f7a3f; --cancelled:#b3261e; --accent:#2b59c3; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#161615; --card:#1f1f1d; --ink:#ececea; --muted:#9a9a94; --line:#33332f;
+            --pending:#e0a040; --paid:#5cc27f; --cancelled:#ef7b72; --accent:#7ea1f0; }
+  }
+  * { box-sizing: border-box; }
+  body { margin:0; font:15px/1.5 system-ui, -apple-system, sans-serif; background:var(--bg); color:var(--ink); }
+  main { max-width: 980px; margin: 0 auto; padding: 32px 20px 60px; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  .sub { color: var(--muted); margin: 0 0 24px; }
+  .grid { display:grid; grid-template-columns: 1.4fr 1fr; gap: 20px; }
+  @media (max-width: 760px) { .grid { grid-template-columns: 1fr; } }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:16px 18px; }
+  .card h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin:0 0 12px; }
+  form { display:flex; gap:8px; flex-wrap:wrap; margin-bottom: 20px; }
+  input { flex:1; min-width:140px; padding:8px 10px; border:1px solid var(--line); border-radius:7px; background:var(--card); color:var(--ink); font:inherit; }
+  button { padding:8px 14px; border:0; border-radius:7px; background:var(--accent); color:#fff; font:inherit; font-weight:600; cursor:pointer; }
+  button.small { padding:4px 10px; font-size:13px; }
+  table { width:100%; border-collapse:collapse; }
+  th, td { text-align:left; padding:8px 6px; border-bottom:1px solid var(--line); vertical-align: middle; }
+  th { font-size:12px; color:var(--muted); font-weight:600; }
+  td.num { font-variant-numeric: tabular-nums; color: var(--muted); }
+  .status { font-weight:600; }
+  .pending { color:var(--pending); } .paid { color:var(--paid); } .cancelled { color:var(--cancelled); }
+  .stat { display:flex; align-items:baseline; gap:8px; margin-bottom: 16px; }
+  .stat b { font-size: 28px; font-variant-numeric: tabular-nums; }
+  .stat span { color: var(--muted); }
+  ul.log { list-style:none; margin:0; padding:0; max-height: 460px; overflow:auto; font-size: 14px; }
+  ul.log li { padding:6px 0; border-bottom:1px solid var(--line); }
+  ul.log time { color: var(--muted); font-variant-numeric: tabular-nums; margin-right: 6px; }
+  .empty { color: var(--muted); padding: 12px 0; }
+  .err { color: var(--cancelled); }
+</style>
+</head>
+<body>
+<main>
+  <h1>Orders demo</h1>
+  <p class="sub">Each new order schedules a payment reminder and an expiry check in chronoq.
+    Pay before they fire, or watch the worker act on them when they're due.</p>
+
+  <p id="banner" class="err" hidden></p>
+
+  <form id="new">
+    <input name="item" placeholder="Item, e.g. Coffee beans" required>
+    <input name="email" type="email" placeholder="Email (optional)">
+    <button>Place order</button>
+  </form>
+
+  <div class="grid">
+    <section class="card">
+      <h2>Orders</h2>
+      <table>
+        <thead><tr><th>Order</th><th>Status</th><th>Reminder in</th><th>Expires in</th><th></th></tr></thead>
+        <tbody id="orders"></tbody>
+      </table>
+      <div id="noorders" class="empty">No orders yet.</div>
+    </section>
+    <section class="card">
+      <h2>chronoq</h2>
+      <div class="stat"><b id="scheduled">–</b><span>messages waiting for their delivery time</span></div>
+      <h2>Worker log</h2>
+      <ul class="log" id="log"></ul>
+    </section>
+  </div>
+</main>
+<script>
+let state = { orders: [], events: [], now: new Date().toISOString(), scheduled: -1 };
+let skew = 0; // server clock minus browser clock
+
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const fmtLeft = (iso) => {
+  const ms = new Date(iso) - (Date.now() + skew);
+  return ms <= 0 ? '—' : (ms / 1000).toFixed(1) + 's';
+};
+const fmtTime = iso => new Date(iso).toLocaleTimeString();
+
+function render() {
+  const tb = document.getElementById('orders');
+  tb.innerHTML = state.orders.map(o => `
+    <tr>
+      <td>${esc(o.item)}<br><small class="num">${esc(o.id)}</small></td>
+      <td class="status ${o.status}">${o.status}${o.reminded && o.status !== 'paid' ? ' · reminded' : ''}</td>
+      <td class="num">${o.status === 'pending' ? fmtLeft(o.remind_at) : '—'}</td>
+      <td class="num">${o.status === 'pending' ? fmtLeft(o.expire_at) : '—'}</td>
+      <td>${o.status === 'pending' ? `<button class="small" data-pay="${esc(o.id)}">Pay</button>` : ''}</td>
+    </tr>`).join('');
+  document.getElementById('noorders').style.display = state.orders.length ? 'none' : '';
+  const sch = document.getElementById('scheduled');
+  sch.textContent = state.scheduled < 0 ? 'offline' : state.scheduled;
+  sch.className = state.scheduled < 0 ? 'err' : '';
+  document.getElementById('log').innerHTML = state.events.slice().reverse().map(e =>
+    `<li><time>${fmtTime(e.at)}</time>${esc(e.text)} <small class="num">${esc(e.order_id)}</small></li>`).join('')
+    || '<li class="empty">Nothing yet.</li>';
+}
+
+function banner(text) {
+  const b = document.getElementById('banner');
+  b.hidden = !text;
+  b.textContent = text || '';
+}
+
+async function refresh() {
+  try {
+    const r = await fetch('/api/state');
+    state = await r.json();
+    skew = new Date(state.now) - Date.now();
+    banner(state.scheduled < 0
+      ? 'The demo backend is running but can\'t reach chronoqd. Start it with: go run ./cmd/chronoqd'
+      : '');
+  } catch (e) {
+    state.scheduled = -1;
+    banner(location.protocol === 'file:'
+      ? 'This page was opened as a file. Run "go run ./demo/orders" and open http://localhost:8080 instead.'
+      : 'Can\'t reach the demo backend. Is "go run ./demo/orders" still running?');
+  }
+  render();
+}
+
+document.getElementById('new').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const f = new FormData(e.target);
+  const r = await fetch('/api/orders', { method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({ item: f.get('item'), email: f.get('email') }) });
+  if (!r.ok) alert(await r.text());
+  e.target.reset();
+  refresh();
+});
+
+document.addEventListener('click', async (e) => {
+  const id = e.target.dataset && e.target.dataset.pay;
+  if (!id) return;
+  const r = await fetch(`/api/orders/${encodeURIComponent(id)}/pay`, { method: 'POST' });
+  if (!r.ok) alert(await r.text());
+  refresh();
+});
+
+refresh();
+setInterval(refresh, 1000);
+setInterval(render, 100); // smooth countdowns between refreshes
+</script>
+</body>
+</html>

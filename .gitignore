@@ -1,0 +1,5 @@
+chronoq-data/
+/chronoqd
+/orders
+*.test
+.DS_Store
