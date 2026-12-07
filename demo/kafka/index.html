@@ -85,7 +85,10 @@
         <button type="button" class="chip" data-ms="5000" aria-pressed="true">5 s</button>
         <button type="button" class="chip" data-ms="10000" aria-pressed="false">10 s</button>
         <button type="button" class="chip" data-ms="30000" aria-pressed="false">30 s</button>
+        <button type="button" class="chip" data-ms="36000000" aria-pressed="false">10 h</button>
       </div>
+      <input id="custom" placeholder="or type a delay: 45s, 90m, 10h, 1d" style="margin-top:8px" autocomplete="off">
+      <div class="meta" id="whenNote" style="margin-top:4px"></div>
       <button class="primary">Produce to Kafka</button>
       <label>Last record produced</label>
       <pre id="last"><span class="k">Nothing sent yet.</span></pre>
@@ -133,7 +136,34 @@ const seen = new Set();
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const now = () => Date.now() + skew;
 const t = iso => new Date(iso).toLocaleTimeString([], {hour:'2-digit', minute:'2-digit', second:'2-digit'});
-const left = iso => { const ms = new Date(iso) - now(); return ms <= 0 ? 'due' : (ms/1000).toFixed(1) + ' s'; };
+const dur = ms => {
+  const s = ms / 1000;
+  if (s < 60) return s.toFixed(1) + ' s';
+  const d = Math.floor(s / 86400), h = Math.floor(s % 86400 / 3600), m = Math.floor(s % 3600 / 60), sec = Math.floor(s % 60);
+  if (d) return `${d}d ${h}h ${m}m`;
+  if (h) return `${h}h ${String(m).padStart(2,'0')}m ${String(sec).padStart(2,'0')}s`;
+  return `${m}m ${String(sec).padStart(2,'0')}s`;
+};
+const left = iso => { const ms = new Date(iso) - now(); return ms <= 0 ? 'due' : dur(ms); };
+// "45s", "90m", "10h", "1d", "1h30m" -> ms (NaN if not understood)
+const parseDelay = s => {
+  s = s.trim().toLowerCase().replace(/\s+/g, '');
+  if (!s) return NaN;
+  const unit = { d: 864e5, h: 36e5, m: 6e4, s: 1e3, ms: 1 };
+  let total = 0, rest = s.replace(/(\d+(?:\.\d+)?)(ms|d|h|m|s)/g, (_, n, u) => { total += parseFloat(n) * unit[u]; return ''; });
+  return rest === '' && total > 0 ? Math.round(total) : NaN;
+};
+const when = ms => {
+  const d = new Date(now() + ms);
+  const sameDay = d.toDateString() === new Date(now()).toDateString();
+  return d.toLocaleString([], sameDay ? {hour:'2-digit', minute:'2-digit', second:'2-digit'}
+                                       : {weekday:'short', hour:'2-digit', minute:'2-digit', second:'2-digit'});
+};
+function renderWhen() {
+  const custom = document.getElementById('custom').value;
+  const v = custom ? parseDelay(custom) : delayMs;
+  document.getElementById('whenNote').textContent = isNaN(v) ? 'Try 45s, 90m, 10h or 1d.' : 'Delivers ' + when(v) + ' (in ' + dur(v) + ')';
+}
 const ms = v => v < 1 ? v.toFixed(2) + ' ms' : v < 1000 ? v.toFixed(1) + ' ms' : (v/1000).toFixed(2) + ' s';
 const isSet = iso => iso && !iso.startsWith('0001');
 
@@ -153,7 +183,7 @@ function render() {
 
   document.getElementById('inflight').innerHTML = state.inflight.length ? state.inflight.map(f => `
     <li><div class="what"><div>${esc(f.text)}</div>
-      <small>→ ${esc(f.target)} at ${t(f.due_at)}</small> ${f.attempt > 1 ? '<span class="tag retry">retry #' + (f.attempt - 1) + '</span>' : ''}</div>
+      <small>→ ${esc(f.target)} at ${when(new Date(f.due_at) - now())}</small> ${f.attempt > 1 ? '<span class="tag retry">retry #' + (f.attempt - 1) + '</span>' : ''}</div>
       <span class="count">${left(f.due_at)}</span></li>`).join('')
     : '<li class="empty">Nothing waiting.</li>';
 
@@ -209,13 +239,21 @@ function banner(text) { const b = document.getElementById('banner'); b.hidden = 
 document.getElementById('delays').addEventListener('click', e => {
   const b = e.target.closest('.chip'); if (!b) return;
   delayMs = Number(b.dataset.ms);
+  document.getElementById('custom').value = '';
   document.querySelectorAll('#delays .chip').forEach(c => c.setAttribute('aria-pressed', c === b));
+  renderWhen();
+});
+document.getElementById('custom').addEventListener('input', e => {
+  document.querySelectorAll('#delays .chip').forEach(c => c.setAttribute('aria-pressed', e.target.value ? 'false' : String(Number(c.dataset.ms) === delayMs)));
+  renderWhen();
 });
 document.getElementById('send').addEventListener('submit', async e => {
   e.preventDefault();
   const f = e.target;
+  const d = f.custom.value ? parseDelay(f.custom.value) : delayMs;
+  if (isNaN(d)) { alert('Delay not understood. Try 45s, 90m, 10h or 1d.'); return; }
   const r = await fetch('/api/schedule', { method:'POST', headers:{'Content-Type':'application/json'},
-    body: JSON.stringify({ target: f.target.value, text: f.text.value, delay_ms: delayMs }) });
+    body: JSON.stringify({ target: f.target.value, text: f.text.value, delay_ms: d }) });
   if (!r.ok) { alert(await r.text()); return; }
   f.text.value = '';
   refresh();
@@ -227,7 +265,7 @@ document.getElementById('burstBtn').addEventListener('click', async () => {
   refresh();
 });
 
-refresh();
+refresh(); renderWhen();
 setInterval(refresh, 300);
 setInterval(render, 100);
 </script>

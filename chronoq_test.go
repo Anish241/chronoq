@@ -329,6 +329,58 @@ func TestRealClockTiming(t *testing.T) {
 	}
 }
 
+func TestTenHoursLaterAcrossRestart(t *testing.T) {
+	dir := t.TempDir()
+	clk := newFakeClock()
+	b := openTest(t, dir, clk)
+	b.CreateTopic("later", 1)
+	due := clk.Now().Add(10 * time.Hour)
+	b.Schedule("later", nil, []byte("10h"), due)
+
+	c, _ := b.Subscribe("g", "later", ConsumerOptions{})
+	clk.Advance(9*time.Hour + 59*time.Minute)
+	if got := pollN(t, c, 1, 100*time.Millisecond); len(got) != 0 {
+		t.Fatalf("delivered after 9h59m: %v", values(got))
+	}
+	b.Close() // process restarts while the message is still pending
+
+	clk.Advance(time.Minute)
+	b = openTest(t, dir, clk)
+	defer b.Close()
+	c, _ = b.Subscribe("g", "later", ConsumerOptions{})
+	got := pollN(t, c, 1, 2*time.Second)
+	if fmt.Sprint(values(got)) != "[10h]" {
+		t.Fatalf("got %v", values(got))
+	}
+	if !got[0].DeliverAt.Equal(due) {
+		t.Fatalf("DeliverAt %v, want %v", got[0].DeliverAt, due)
+	}
+}
+
+func TestOverdueWhileDownIsDeliveredOnStart(t *testing.T) {
+	// The broker is down when the message comes due: it must be delivered
+	// as soon as the broker is back, not lost or skipped.
+	dir := t.TempDir()
+	clk := newFakeClock()
+	b := openTest(t, dir, clk)
+	b.CreateTopic("down", 1)
+	due := clk.Now().Add(10 * time.Hour)
+	b.Schedule("down", nil, []byte("missed"), due)
+	b.Close()
+
+	clk.Advance(11 * time.Hour) // an hour past due, with nothing running
+	b = openTest(t, dir, clk)
+	defer b.Close()
+	c, _ := b.Subscribe("g", "down", ConsumerOptions{})
+	got := pollN(t, c, 1, 2*time.Second)
+	if len(got) != 1 {
+		t.Fatal("overdue message not delivered after restart")
+	}
+	if late := got[0].ReadyAt.Sub(due); late != time.Hour {
+		t.Fatalf("released %v after due, want 1h (the downtime)", late)
+	}
+}
+
 func TestRecordRoundTrip(t *testing.T) {
 	r := &storedRecord{producedAt: 1, deliverAt: 2, readyAt: 3, source: -1,
 		key: []byte("k"), value: []byte{}, headers: []Header{{"h", []byte("v")}}}

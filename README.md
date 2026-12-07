@@ -224,6 +224,13 @@ consumers.
   can cause a few, so consumers that must not double-process can
   de-duplicate on the `chronoq-source` header.
 - **Ordering.** Records with the same key are delivered in due-time order.
+- **Long delays (hours, days, months).** Any delay works, and it doesn't
+  depend on Kafka's retention: once ingested, the record lives in the
+  bridge's data dir, not on the schedule topic. Restarts are fine. If the
+  bridge is down when a record comes due, it is delivered as soon as the
+  bridge is back. The scheduler re-checks the wall clock at least every 5 s,
+  so a machine that sleeps, or a clock correction, delays delivery by at most
+  about 5 s after waking.
 - **Scale out.** Run several bridges with the same `-group` and their own
   `-data` dirs, and Kafka splits the schedule topic's partitions between them.
   Each bridge delivers what it ingested, so keep its data dir on a

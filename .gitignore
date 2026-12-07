@@ -4,3 +4,4 @@ chronoq-data/
 *.test
 .DS_Store
 chronoq-kafka-data/
+chronoq-kafka-demo-data/

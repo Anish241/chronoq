@@ -25,6 +25,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -89,12 +90,28 @@ type app struct {
 	events   []event
 	burst    *burst
 	lastSent map[string]any // the most recent record as produced, for display
+
+	inflightFile string // the page's "waiting" list survives restarts too
+}
+
+// saveInflight persists the waiting list (caller holds a.mu). Display only:
+// the messages themselves are safe in the chronoq store either way.
+func (a *app) saveInflight() {
+	if a.inflightFile == "" {
+		return
+	}
+	raw, _ := json.Marshal(a.inflight)
+	tmp := a.inflightFile + ".tmp"
+	if os.WriteFile(tmp, raw, 0o644) == nil {
+		os.Rename(tmp, a.inflightFile)
+	}
 }
 
 func main() {
 	embedded := flag.Bool("embedded", true, "run an in-memory Kafka and the bridge in this process")
 	brokersFlag := flag.String("brokers", "localhost:9092", "Kafka brokers (when -embedded=false)")
 	httpAddr := flag.String("http", ":8082", "HTTP listen address")
+	dataDir := flag.String("data", "./chronoq-kafka-demo-data", "where the embedded bridge keeps scheduled messages; survives restarts")
 	flag.Parse()
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
@@ -113,12 +130,11 @@ func main() {
 		defer c.Close()
 		brokers = c.ListenAddrs()
 
-		dir, err := os.MkdirTemp("", "chronoq-kafka-demo")
-		if err != nil {
-			log.Fatal(err)
-		}
-		defer os.RemoveAll(dir)
-		store, err = chronoq.Open(chronoq.Options{Dir: dir})
+		// The in-memory Kafka starts empty every time, but scheduled messages
+		// live in this directory, so a message scheduled hours ahead is still
+		// delivered after the demo restarts (immediately, if it came due
+		// while the demo was stopped).
+		store, err = chronoq.Open(chronoq.Options{Dir: *dataDir})
 		if err != nil {
 			log.Fatal(err)
 		}
@@ -136,12 +152,21 @@ func main() {
 		log.Printf("embedded: in-memory Kafka on %s + chronoq-kafka bridge", strings.Join(brokers, ","))
 	}
 
+	// Where a brand-new consumer group starts. The embedded Kafka is empty on
+	// every run, so read it from the start: the bridge may deliver overdue
+	// messages before this consumer has joined. On a real cluster the group's
+	// committed offsets survive restarts, so start new groups at the end.
+	reset := kgo.NewOffset().AtEnd()
+	if *embedded {
+		reset = kgo.NewOffset().AtStart()
+	}
+
 	// From here on this is an ordinary Kafka app.
 	cl, err := kgo.NewClient(
 		kgo.SeedBrokers(brokers...),
 		kgo.ConsumerGroup("demo-app"),
 		kgo.ConsumeTopics(targets...),
-		kgo.ConsumeResetOffset(kgo.NewOffset().AtEnd()),
+		kgo.ConsumeResetOffset(reset),
 		kgo.ProducerLinger(0),
 		kgo.AllowAutoTopicCreation(),
 	)
@@ -151,6 +176,12 @@ func main() {
 	defer cl.Close()
 
 	a := &app{cl: cl, store: store, inflight: map[string]*inflight{}}
+	if *embedded {
+		a.inflightFile = filepath.Join(*dataDir, "demo-inflight.json")
+		if raw, err := os.ReadFile(a.inflightFile); err == nil {
+			json.Unmarshal(raw, &a.inflight)
+		}
+	}
 	go a.consume(ctx)
 
 	mux := http.NewServeMux()
@@ -202,11 +233,13 @@ func (a *app) schedule(w http.ResponseWriter, r *http.Request) {
 	)
 	a.mu.Lock()
 	a.inflight[id] = &inflight{ID: id, Target: in.Target, Text: in.Text, DueAt: at, Attempt: 1}
+	a.saveInflight()
 	a.lastSent = describe(rec)
 	a.mu.Unlock()
 	if err := a.cl.ProduceSync(r.Context(), rec).FirstErr(); err != nil {
 		a.mu.Lock()
 		delete(a.inflight, id)
+		a.saveInflight()
 		a.mu.Unlock()
 		http.Error(w, "produce: "+err.Error(), http.StatusBadGateway)
 		return
@@ -292,9 +325,11 @@ func (a *app) consume(ctx context.Context) {
 				))
 				if f := a.inflight[id]; f != nil {
 					f.DueAt, f.Attempt = next, 2
+					a.saveInflight()
 				}
 			} else {
 				delete(a.inflight, id)
+				a.saveInflight()
 			}
 			a.events = append(a.events, ev)
 			if len(a.events) > 100 {
