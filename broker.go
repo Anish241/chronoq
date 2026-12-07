@@ -275,6 +275,24 @@ func (b *Broker) Schedule(topic string, key, value []byte, at time.Time) (Receip
 	return b.Produce(topic, Record{Key: key, Value: value, DeliverAt: at})
 }
 
+// Sync fsyncs every log of topic. Produce a batch, then Sync once, to get
+// durability without paying an fsync per record.
+func (b *Broker) Sync(topicName string) error {
+	t, err := b.getTopic(topicName)
+	if err != nil {
+		return err
+	}
+	for _, p := range t.parts {
+		if err := p.delay.Sync(); err != nil {
+			return err
+		}
+		if err := p.ready.Sync(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // PartitionStats is a point-in-time view of one partition.
 type PartitionStats struct {
 	Partition      int

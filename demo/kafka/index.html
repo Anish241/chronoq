@@ -1,0 +1,235 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>chronoq + Kafka demo</title>
+<style>
+  :root { --bg:#f5f5f2; --card:#fff; --ink:#1b1b19; --muted:#6a6a64; --line:#e2e2dc; --code:#f0f0ec;
+          --accent:#2b59c3; --accent-ink:#fff; --ok:#1f7a3f; --warn:#a15c00; --err:#b3261e; --chip:#eef2fb; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#141413; --card:#1d1d1b; --ink:#ecece9; --muted:#9b9b95; --line:#31312d; --code:#262623;
+            --accent:#7ea1f0; --accent-ink:#0f1830; --ok:#5cc27f; --warn:#e0a040; --err:#ef7b72; --chip:#25304a; }
+  }
+  * { box-sizing:border-box; }
+  body { margin:0; font:15px/1.5 system-ui,-apple-system,sans-serif; background:var(--bg); color:var(--ink); }
+  main { max-width:1240px; margin:0 auto; padding:26px 20px 60px; }
+  h1 { font-size:22px; margin:0 0 4px; }
+  .sub { color:var(--muted); margin:0 0 20px; max-width:80ch; }
+  .flow { display:grid; grid-template-columns: 1fr 0.9fr 1.1fr; gap:16px; align-items:start; }
+  @media (max-width:980px) { .flow { grid-template-columns:1fr; } }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:16px 18px; }
+  .step { font-size:12px; font-weight:700; letter-spacing:.07em; text-transform:uppercase; color:var(--accent); }
+  h2 { font-size:16px; margin:2px 0 2px; }
+  .hint { color:var(--muted); font-size:13px; margin:0 0 12px; }
+  label { display:block; font-size:13px; color:var(--muted); margin:10px 0 4px; }
+  select, input { width:100%; padding:8px 10px; border:1px solid var(--line); border-radius:8px; background:var(--card); color:var(--ink); font:inherit; }
+  .chips { display:flex; flex-wrap:wrap; gap:6px; }
+  .chip { padding:5px 11px; border:1px solid var(--line); border-radius:999px; background:transparent; color:var(--ink); font:inherit; font-size:13px; cursor:pointer; }
+  .chip[aria-pressed="true"] { background:var(--accent); color:var(--accent-ink); border-color:var(--accent); }
+  button.primary { margin-top:14px; width:100%; padding:10px; border:0; border-radius:8px; background:var(--accent); color:var(--accent-ink); font:inherit; font-weight:600; cursor:pointer; }
+  button.primary:disabled { opacity:.5; cursor:default; }
+  pre { background:var(--code); border-radius:8px; padding:10px 12px; font:12.5px/1.55 ui-monospace,SFMono-Regular,Menlo,monospace; overflow:auto; margin:6px 0 0; }
+  pre .k { color:var(--muted); } pre .hl { color:var(--accent); font-weight:600; }
+  .big { display:flex; align-items:baseline; gap:8px; margin:6px 0 12px; }
+  .big b { font-size:34px; font-variant-numeric:tabular-nums; line-height:1; }
+  .big span { color:var(--muted); font-size:13.5px; }
+  ul { list-style:none; margin:0; padding:0; }
+  .fl li { display:flex; gap:10px; align-items:center; padding:8px 0; border-bottom:1px solid var(--line); }
+  .fl .what { flex:1; min-width:0; } .fl .what div { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .fl small, .meta { color:var(--muted); font-size:12.5px; }
+  .count { font-variant-numeric:tabular-nums; font-weight:700; min-width:58px; text-align:right; }
+  .tag { display:inline-block; font-size:11.5px; font-weight:600; padding:1px 7px; border-radius:999px; background:var(--chip); }
+  .tag.retry { background:transparent; border:1px solid var(--warn); color:var(--warn); }
+  .feed { max-height:520px; overflow:auto; display:flex; flex-direction:column; gap:8px; }
+  .ev { border:1px solid var(--line); border-radius:10px; padding:9px 11px; }
+  .ev.new { animation: pop .7s ease-out; }
+  @keyframes pop { from { background:var(--chip); } to { background:transparent; } }
+  .ev .top { display:flex; justify-content:space-between; gap:8px; align-items:center; }
+  .ev p { margin:4px 0 2px; overflow-wrap:anywhere; }
+  .ok { color:var(--ok); font-weight:600; } .warn { color:var(--warn); font-weight:600; } .err { color:var(--err); }
+  .empty { color:var(--muted); font-size:14px; padding:6px 0; }
+  .burst { margin-top:16px; display:grid; grid-template-columns: 1fr 2fr; gap:20px; align-items:center; }
+  @media (max-width:980px) { .burst { grid-template-columns:1fr; } }
+  .bar { height:12px; background:var(--code); border-radius:999px; overflow:hidden; margin:8px 0 10px; }
+  .bar div { height:100%; background:var(--accent); width:0; transition: width .2s; }
+  .stats { display:grid; grid-template-columns:repeat(4,1fr); gap:10px; }
+  @media (max-width:640px) { .stats { grid-template-columns:repeat(2,1fr); } }
+  .stat b { display:block; font-size:20px; font-variant-numeric:tabular-nums; }
+  .stat span { color:var(--muted); font-size:12.5px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Scheduled delivery on plain Kafka</h1>
+  <p class="sub">The producer and consumer below are ordinary Kafka clients. To schedule a message the producer
+    sends it to <code>chronoq.schedule</code> with two extra headers; chronoq-kafka holds it and publishes it to
+    the target topic at that time.</p>
+  <p id="banner" class="err" hidden></p>
+
+  <div class="flow">
+    <form class="card" id="send">
+      <div class="step">1 · Your app</div>
+      <h2>Kafka producer</h2>
+      <p class="hint">Any Kafka client, any language.</p>
+      <label for="target">Deliver to topic</label>
+      <select id="target" name="target">
+        <option value="notifications">notifications</option>
+        <option value="payments">payments: first attempt fails, then retried</option>
+      </select>
+      <label for="text">Message</label>
+      <input id="text" name="text" placeholder="Your trial ends tomorrow" required>
+      <label>Deliver in</label>
+      <div class="chips" id="delays">
+        <button type="button" class="chip" data-ms="2000" aria-pressed="false">2 s</button>
+        <button type="button" class="chip" data-ms="5000" aria-pressed="true">5 s</button>
+        <button type="button" class="chip" data-ms="10000" aria-pressed="false">10 s</button>
+        <button type="button" class="chip" data-ms="30000" aria-pressed="false">30 s</button>
+      </div>
+      <button class="primary">Produce to Kafka</button>
+      <label>Last record produced</label>
+      <pre id="last"><span class="k">Nothing sent yet.</span></pre>
+    </form>
+
+    <section class="card">
+      <div class="step">2 · chronoq-kafka</div>
+      <h2>Held until due</h2>
+      <p class="hint">Stored on disk by the bridge, then published to the target topic on time.</p>
+      <div class="big"><b id="held">–</b><span>records waiting in chronoq</span></div>
+      <ul class="fl" id="inflight"></ul>
+    </section>
+
+    <section class="card">
+      <div class="step">3 · Your consumer</div>
+      <h2>Kafka consumer group</h2>
+      <p class="hint">Reads <code>notifications</code> and <code>payments</code> like any other topic. No changes needed.</p>
+      <div class="feed" id="feed"></div>
+    </section>
+  </div>
+
+  <section class="card burst">
+    <div>
+      <div class="step">Scale</div>
+      <h2>Burst: 10,000 messages due at the same moment</h2>
+      <p class="hint">Produces 10,000 records, all scheduled for 5 seconds from now, and measures when the consumer gets them.</p>
+      <button class="primary" id="burstBtn" type="button">Schedule 10,000 messages</button>
+    </div>
+    <div>
+      <div class="meta" id="burstStatus">Not started.</div>
+      <div class="bar"><div id="burstBar"></div></div>
+      <div class="stats">
+        <div class="stat"><b id="bProduced">–</b><span>to produce all</span></div>
+        <div class="stat"><b id="bFirst">–</b><span>first arrival vs due time</span></div>
+        <div class="stat"><b id="bAll">–</b><span>all arrived within</span></div>
+        <div class="stat"><b id="bEarly">–</b><span>delivered early</span></div>
+      </div>
+    </div>
+  </section>
+</main>
+<script>
+let state = { inflight: [], events: [], held: -1, now: new Date().toISOString() };
+let skew = 0, delayMs = 5000, firstLoad = true;
+const seen = new Set();
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const now = () => Date.now() + skew;
+const t = iso => new Date(iso).toLocaleTimeString([], {hour:'2-digit', minute:'2-digit', second:'2-digit'});
+const left = iso => { const ms = new Date(iso) - now(); return ms <= 0 ? 'due' : (ms/1000).toFixed(1) + ' s'; };
+const ms = v => v < 1 ? v.toFixed(2) + ' ms' : v < 1000 ? v.toFixed(1) + ' ms' : (v/1000).toFixed(2) + ' s';
+const isSet = iso => iso && !iso.startsWith('0001');
+
+function renderLast() {
+  const r = state.last_sent; if (!r) return;
+  const hs = (r.header_order || []).map(k => {
+    const ctl = k.startsWith('chronoq-');
+    return `  <span class="${ctl ? 'hl' : 'k'}">${esc(k)}</span>: ${esc(r.headers[k])}`;
+  }).join('\n');
+  document.getElementById('last').innerHTML =
+    `<span class="k">topic:</span>   ${esc(r.topic)}\n<span class="k">key:</span>     ${esc(r.key)}\n<span class="k">value:</span>   ${esc(r.value)}\n<span class="k">headers:</span>\n${hs}`;
+}
+
+function render() {
+  const held = document.getElementById('held');
+  held.textContent = state.held < 0 ? state.inflight.length : state.held;
+
+  document.getElementById('inflight').innerHTML = state.inflight.length ? state.inflight.map(f => `
+    <li><div class="what"><div>${esc(f.text)}</div>
+      <small>→ ${esc(f.target)} at ${t(f.due_at)}</small> ${f.attempt > 1 ? '<span class="tag retry">retry #' + (f.attempt - 1) + '</span>' : ''}</div>
+      <span class="count">${left(f.due_at)}</span></li>`).join('')
+    : '<li class="empty">Nothing waiting.</li>';
+
+  const evs = state.events.slice().reverse();
+  document.getElementById('feed').innerHTML = evs.length ? evs.map(e => {
+    const k = e.id + '#' + e.attempt;
+    const isNew = !firstLoad && !seen.has(k); seen.add(k);
+    const status = e.kind === 'failed'
+      ? `<span class="warn">✗ attempt ${e.attempt} failed, re-scheduled via chronoq in 3 s</span>`
+      : `<span class="ok">✓ arrived ${ms(e.late_ms)} after its scheduled time</span>${e.attempt > 1 ? ' · attempt ' + e.attempt : ''}`;
+    return `<div class="ev${isNew ? ' new' : ''}"><div class="top"><span class="tag">${esc(e.topic)}</span>
+      <span class="meta">${t(e.received_at)}</span></div><p>${esc(e.text)}</p>
+      <div class="meta">${status}</div>
+      <div class="meta">headers: <code>chronoq-scheduled-for</code> ${esc((e.headers['chronoq-scheduled-for'] || '').slice(11, 23))} · <code>chronoq-source</code> ${esc(e.headers['chronoq-source'])}</div></div>`;
+  }).join('') : '<div class="empty">Waiting for messages…</div>';
+  firstLoad = false;
+
+  const b = state.burst;
+  if (b) {
+    const pct = 100 * b.received / b.total;
+    document.getElementById('burstBar').style.width = pct + '%';
+    const due = new Date(b.due_at);
+    let status;
+    if (b.received === 0) status = new Date(b.due_at) > now() ? `${b.total.toLocaleString()} records held by chronoq. Due in ${left(b.due_at)}.` : 'Due now. Releasing…';
+    else if (b.received < b.total) status = `Receiving… ${b.received.toLocaleString()} / ${b.total.toLocaleString()}`;
+    else status = `All ${b.total.toLocaleString()} received by the consumer.`;
+    document.getElementById('burstStatus').textContent = status;
+    document.getElementById('bProduced').textContent = b.produced_in_ms ? ms(b.produced_in_ms) : '…';
+    document.getElementById('bFirst').textContent = isSet(b.first_at) ? '+' + ms(new Date(b.first_at) - due) : '–';
+    document.getElementById('bAll').textContent = b.received === b.total && isSet(b.last_at) ? ms(new Date(b.last_at) - due) : '–';
+    document.getElementById('bEarly').textContent = isSet(b.first_at) ? (new Date(b.first_at) < due ? 'yes' : '0') : '–';
+    document.getElementById('burstBtn').disabled = b.received < b.total;
+  }
+}
+
+async function refresh() {
+  try {
+    const r = await fetch('/api/state');
+    state = await r.json();
+    state.inflight ||= []; state.events ||= [];
+    skew = new Date(state.now) - Date.now();
+    banner('');
+    renderLast();
+  } catch (e) {
+    banner(location.protocol === 'file:'
+      ? 'This page was opened as a file. Run "go run ./demo/kafka" and open http://localhost:8082.'
+      : 'Can\'t reach the demo. Is "go run ./demo/kafka" still running?');
+  }
+  render();
+}
+function banner(text) { const b = document.getElementById('banner'); b.hidden = !text; b.textContent = text; }
+
+document.getElementById('delays').addEventListener('click', e => {
+  const b = e.target.closest('.chip'); if (!b) return;
+  delayMs = Number(b.dataset.ms);
+  document.querySelectorAll('#delays .chip').forEach(c => c.setAttribute('aria-pressed', c === b));
+});
+document.getElementById('send').addEventListener('submit', async e => {
+  e.preventDefault();
+  const f = e.target;
+  const r = await fetch('/api/schedule', { method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({ target: f.target.value, text: f.text.value, delay_ms: delayMs }) });
+  if (!r.ok) { alert(await r.text()); return; }
+  f.text.value = '';
+  refresh();
+});
+document.getElementById('burstBtn').addEventListener('click', async () => {
+  document.getElementById('burstBtn').disabled = true;
+  const r = await fetch('/api/burst?n=10000', { method:'POST' });
+  if (!r.ok) alert(await r.text());
+  refresh();
+});
+
+refresh();
+setInterval(refresh, 300);
+setInterval(render, 100);
+</script>
+</body>
+</html>

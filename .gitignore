@@ -3,3 +3,4 @@ chronoq-data/
 /orders
 *.test
 .DS_Store
+chronoq-kafka-data/

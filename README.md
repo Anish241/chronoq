@@ -116,6 +116,9 @@ data/
 | `gen/chronoqv1` | generated gRPC code |
 | `server` | gRPC service on top of a `Broker` |
 | `cmd/chronoqd` | standalone server binary |
+| `kafkabridge`, `cmd/chronoq-kafka` | scheduled delivery for an existing Kafka cluster |
+| `examples/kafka` | plain Kafka producer/consumer using the bridge |
+| `cmd/chronoqbench` | benchmark |
 | `client` | Go client: `Produce`/`Schedule`, `Subscribe`/`Ack`, `Consume` with retries |
 | `demo/orders` | example app (see below) |
 
@@ -123,6 +126,110 @@ data/
 go test -race ./...
 go run ./examples/basic
 ```
+
+## Use it with your existing Kafka
+
+Kafka has no built-in way to deliver a message later. `chronoq-kafka` adds
+it without replacing Kafka or changing your consumers. You keep using your
+normal Kafka client, in any language, and add two headers:
+
+```
+Produce to topic "chronoq.schedule" with headers:
+  chronoq-target:      orders                 the topic it should land in
+  chronoq-deliver-at:  1767225600000          unix ms, or RFC 3339 "2026-01-01T00:00:00Z"
+    or chronoq-delay:  15m                    after the record's timestamp ("30s", "2h", or ms)
+```
+
+At that time the record appears on `orders` with its original key, value and
+headers, plus `chronoq-scheduled-for` and `chronoq-source`. Records that
+can't be scheduled (no target, a bad time) or delivered (e.g. a target topic
+that doesn't exist) go to `chronoq.invalid` with a `chronoq-error` header,
+so nothing is dropped silently.
+
+```
+ your producer ──► chronoq.schedule ──► chronoq-kafka ──(at deliver-at)──► orders ──► your consumers
+  (any client)        (Kafka)           holds records        (Kafka)        (unchanged)
+                                        on disk until due
+```
+
+Run it next to your cluster:
+
+```bash
+go run ./cmd/chronoq-kafka -brokers kafka-1:9092,kafka-2:9092 -data /var/lib/chronoq-kafka
+```
+
+**See it in a browser.** This command runs an in-memory Kafka and the
+bridge in one process, with a web page showing all three steps: the plain
+Kafka producer (with the exact headers it sends), what chronoq is holding,
+and what the plain Kafka consumer receives and how late. Payments fail on
+their first attempt to show retry with backoff, and a button schedules
+10,000 messages for the same instant.
+
+```bash
+go run ./demo/kafka      # open http://localhost:8082
+```
+
+No Kafka handy? `-dev` also starts an in-memory Kafka on `localhost:9092`:
+
+```bash
+go run ./cmd/chronoq-kafka -dev     # terminal 1
+go run ./examples/kafka             # terminal 2: plain Kafka producer + consumer
+```
+
+### From your language
+
+**Java** (kafka-clients)
+```java
+var rec = new ProducerRecord<>("chronoq.schedule", orderId, payload);
+rec.headers().add("chronoq-target", "orders".getBytes(UTF_8));
+rec.headers().add("chronoq-delay", "15m".getBytes(UTF_8));
+producer.send(rec);
+```
+
+**Python** (confluent-kafka)
+```python
+producer.produce("chronoq.schedule", key=order_id, value=payload,
+                 headers=[("chronoq-target", "orders"),
+                          ("chronoq-deliver-at", str(int(send_at.timestamp() * 1000)))])
+```
+
+**Node** (kafkajs)
+```js
+await producer.send({ topic: "chronoq.schedule", messages: [{
+  key: orderId, value: payload,
+  headers: { "chronoq-target": "orders", "chronoq-delay": "15m" },
+}]});
+```
+
+**Go** (franz-go; any Go client works the same way)
+```go
+cl.Produce(ctx, &kgo.Record{
+    Topic: "chronoq.schedule", Key: key, Value: payload,
+    Headers: kafkabridge.ScheduleAfter("orders", 15*time.Minute),
+}, nil)
+```
+
+### Retries with backoff in plain Kafka
+
+When processing fails, produce the record to `chronoq.schedule` with
+`chronoq-target` set to the original topic and `chronoq-delay: 30s`. It comes
+back to the same topic in 30 seconds, with no retry topics or sleeping
+consumers.
+
+### Guarantees and operation
+
+- **At-least-once.** The bridge commits Kafka offsets only after the batch is
+  fsynced to its store, and marks a record done only after Kafka has accepted
+  it on the target topic. A graceful restart causes no duplicates. A crash
+  can cause a few, so consumers that must not double-process can
+  de-duplicate on the `chronoq-source` header.
+- **Ordering.** Records with the same key are delivered in due-time order.
+- **Scale out.** Run several bridges with the same `-group` and their own
+  `-data` dirs, and Kafka splits the schedule topic's partitions between them.
+  Each bridge delivers what it ingested, so keep its data dir on a
+  persistent disk.
+- **Security.** Pass TLS/SASL settings through `kafkabridge.Config.KafkaOpts`.
+  The command-line tool doesn't expose them yet.
 
 ## gRPC server
 
